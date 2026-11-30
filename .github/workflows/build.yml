@@ -36,7 +36,10 @@ env:
 
 jobs:
   engine:
-    runs-on: ubuntu-latest
+    # The sources include ~80 headers with different capitalisation than the files on disk
+    # (e.g. "ResFile.h" for Resfile.h), which only builds on a case-insensitive filesystem.
+    # macOS runners have one; the resulting WebAssembly is the same for every platform.
+    runs-on: macos-latest
     timeout-minutes: 30
     permissions:
       contents: read
