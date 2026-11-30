@@ -2,6 +2,7 @@
 /build/obj/
 /build/logs/
 /build/x86test/
+/build/inc_ci/
 /build/x86obj/*
 # Prebuilt recompiled nation-AI objects: build_dmcr.sh links them, but no build script
 # regenerates them from x86/dll/*/recomp_src, so they must stay in the repository.

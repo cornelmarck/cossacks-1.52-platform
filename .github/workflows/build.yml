@@ -36,10 +36,7 @@ env:
 
 jobs:
   engine:
-    # The sources include ~80 headers with different capitalisation than the files on disk
-    # (e.g. "ResFile.h" for Resfile.h), which only builds on a case-insensitive filesystem.
-    # macOS runners have one; the resulting WebAssembly is the same for every platform.
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -61,6 +58,12 @@ jobs:
           git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
           ~/emsdk/emsdk install "$EMSDK_VERSION"
           ~/emsdk/emsdk activate "$EMSDK_VERSION"
+
+      - name: Fix header filename case
+        # The sources spell ~80 header names with different capitalisation than the files
+        # (e.g. "ResFile.h" for Resfile.h), which only works on case-insensitive file systems.
+        # This adds a fallback include folder of correctly-cased links (see build/flags.sh).
+        run: python3 tools/ci_include_shim.py
 
       - name: Build engine
         run: |
