@@ -27,6 +27,7 @@ node_modules/
 
 # IDE and tool caches
 .vs/
+.wrangler/
 /src/out/
 __pycache__/
 *.pyc

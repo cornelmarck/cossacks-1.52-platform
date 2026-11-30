@@ -1,0 +1,306 @@
+name: Build
+
+# engine   - builds the WebAssembly engine (web/dmcr.*) from source on every push and pull request.
+#            Uses no secrets; its artifact holds code only, no game data.
+# package-* - (tags v* and manual runs only) combine the engine with the private game data from
+#            Cloudflare R2 into the web bundle and desktop apps, upload them to the private
+#            builds bucket and attest them. Never uploads anything containing game data to
+#            GitHub (artifacts and caches of a public repository are public).
+#
+# R2 layout (cossacks-builds bucket):
+#   builds/<commit-sha>/Cossacks152-*.{zip,AppImage}, SHA256SUMS, build-info.json
+#   latest.json  -> build-info.json of the most recent packaging run
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Emscripten release the engine is known to build with. The prebuilt AI objects in
+  # build/x86obj were compiled by a recent LLVM, so older SDKs may fail to link them.
+  EMSDK_VERSION: 7.0.1
+  # Folder of the cossacks-data bucket holding the game data parts and SHA256SUMS.
+  DATA_VERSION: v1
+  DATA_BUCKET: cossacks-data
+  BUILDS_BUCKET: cossacks-builds
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Emscripten SDK
+        id: emsdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ env.EMSDK_VERSION }}
+
+      - name: Install Emscripten SDK ${{ env.EMSDK_VERSION }}
+        if: steps.emsdk-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          ~/emsdk/emsdk install "$EMSDK_VERSION"
+          ~/emsdk/emsdk activate "$EMSDK_VERSION"
+
+      - name: Build engine
+        run: |
+          # shellcheck disable=SC1090,SC1091
+          source ~/emsdk/emsdk_env.sh
+          # shellcheck disable=SC1091
+          . ./emenv.sh
+          em++ --version | head -1
+          bash build/build_dmcr.sh 2>&1 | tee build-output.txt
+
+      - name: Check build result
+        # build_dmcr.sh reports per-file compile failures and link errors but always exits 0.
+        run: |
+          status=0
+          if grep -E "FAIL" build-output.txt; then
+            echo "::error::Some source files failed to compile (see build/logs)"; status=1
+          fi
+          if grep -E "error:|undefined symbol" build/logs/link.log; then
+            echo "::error::Linking dmcr.wasm failed (see build/logs/link.log)"; status=1
+          fi
+          for f in dmcr.html dmcr.js dmcr.wasm dmcr.data; do
+            [ -s "web/$f" ] || { echo "::error::web/$f was not produced"; status=1; }
+          done
+          exit $status
+
+      - name: Validate WebAssembly module
+        run: node -e "WebAssembly.compile(require('fs').readFileSync('web/dmcr.wasm')).then(m => console.log('dmcr.wasm OK,', WebAssembly.Module.exports(m).length, 'exports'))"
+
+      - name: Upload engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine
+          path: |
+            web/dmcr.html
+            web/dmcr.js
+            web/dmcr.wasm
+            web/dmcr.data
+            web/index.html
+          if-no-files-found: error
+
+      - name: Attest engine
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: web/dmcr.*
+
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build-output.txt
+            build/logs/
+
+  package:
+    needs: engine
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-latest
+          - platform: macos
+            runner: macos-latest
+          # Windows packaging is disabled for now; uncomment to build Cossacks152-Windows-x64.zip
+          # and raise the expected package count in the publish job.
+          # - platform: windows
+          #   runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # Holds the R2 credentials. Restrict it to main and v* tags in the repository settings so
+    # no other branch, and no pull request, can use them.
+    environment: packaging
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      # R2 does not need the AWS CLI's newer default request checksums.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      R2_ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download engine
+        uses: actions/download-artifact@v4
+        with:
+          name: engine
+          path: web
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch game data from R2
+        run: |
+          python -m pip install --quiet zstandard==0.23.0
+          aws s3 cp "s3://$DATA_BUCKET/$DATA_VERSION/" game-data-parts/ --recursive \
+            --endpoint-url "$R2_ENDPOINT" --only-show-errors
+          # Extract straight into Prod/game so make_game.sh does not copy 1.5 GB again.
+          python ci/unpack_game_data.py game-data-parts Prod/game
+          rm -rf game-data-parts
+
+      - name: Assemble game payload
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            # make_game.sh uses GNU sed syntax.
+            brew install gnu-sed
+            gnubin="$(brew --prefix gnu-sed)/libexec/gnubin"
+            export PATH="$gnubin:$PATH"
+          fi
+          bash Prod/make_game.sh
+          mkdir -p out
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: Prod/electron/package-lock.json
+
+      - name: Install Electron packaging tools
+        working-directory: Prod/electron
+        run: npm ci --no-audit --no-fund
+
+      - name: Package web bundle and Linux app
+        if: matrix.platform == 'linux'
+        run: |
+          (cd Prod/game && zip -q -r -X ../../out/Cossacks152-Web.zip .)
+          cd Prod/electron
+          npx electron-builder --linux AppImage --x64
+          mv dist/*.AppImage ../../out/Cossacks152-Linux-x86_64.AppImage
+
+      - name: Package macOS app
+        if: matrix.platform == 'macos'
+        working-directory: Prod/electron
+        run: |
+          # Apple Silicon only for now. For Intel Macs add --x64 (it builds on the same runner),
+          # add ../../out/Cossacks152-macOS-x64.zip to the ls check below and raise the expected
+          # package count in the publish job.
+          npx electron-builder --mac --arm64 --dir
+          # electron-builder skips signing (identity null) and leaves Electron's original
+          # signature, which no longer matches the bundle; macOS then reports the app as damaged.
+          # Re-sign ad hoc so the signature is valid, then zip with ditto to keep it intact.
+          for app in dist/mac*/*.app; do
+            codesign --force --deep --sign - --timestamp=none "$app"
+            codesign --verify --deep --strict "$app"
+            arch=$(lipo -archs "$app/Contents/MacOS/$(basename "$app" .app)")
+            case "$arch" in
+              arm64) name=Cossacks152-macOS-arm64.zip ;;
+              x86_64) name=Cossacks152-macOS-x64.zip ;;
+              *) echo "::error::unexpected architecture '$arch' in $app"; exit 1 ;;
+            esac
+            ditto -c -k --keepParent "$app" "../../out/$name"
+          done
+          ls ../../out/Cossacks152-macOS-arm64.zip
+
+      - name: Package Windows app
+        if: matrix.platform == 'windows'
+        working-directory: Prod/electron
+        run: |
+          # electron-builder can exit non-zero at the very end while unpacking its code-signing
+          # helper (it needs symlink rights); the unsigned app folder is complete by then.
+          npx electron-builder --win dir --x64 || true
+          test -f "dist/win-unpacked/Cossacks Back to War 1.52.exe"
+          mv dist/win-unpacked dist/Cossacks152
+          (cd dist && 7z a -tzip -mx=5 ../../../out/Cossacks152-Windows-x64.zip Cossacks152 > /dev/null)
+
+      - name: Upload to R2
+        working-directory: out
+        run: |
+          if command -v sha256sum > /dev/null; then sums=$(sha256sum -- *); else sums=$(shasum -a 256 -- *); fi
+          for f in *; do
+            aws s3 cp "$f" "s3://$BUILDS_BUCKET/builds/$GITHUB_SHA/$f" \
+              --endpoint-url "$R2_ENDPOINT" --only-show-errors
+          done
+          echo "$sums" > "../sums-${{ matrix.platform }}.txt"
+          { echo "### ${{ matrix.platform }}"; echo '```'; echo "$sums"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest packages
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/*
+
+      # Checksums only (no game data), handed to the publish job.
+      - name: Upload checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: sums-${{ matrix.platform }}
+          path: sums-${{ matrix.platform }}.txt
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: packaging
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      R2_ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+    steps:
+      - name: Download checksums
+        uses: actions/download-artifact@v4
+        with:
+          pattern: sums-*
+          path: sums
+          merge-multiple: true
+
+      - name: Write checksums and build info
+        run: |
+          mkdir out
+          cat sums/*.txt | grep -E '^[0-9a-f]{64} ' | sort -k2 > out/SHA256SUMS
+          # Web, Linux and Apple Silicon. Raise when Windows or Intel Mac packaging is re-enabled.
+          expected=3
+          [ "$(wc -l < out/SHA256SUMS)" -eq "$expected" ] || { cat out/SHA256SUMS; echo "::error::expected $expected packages"; exit 1; }
+          jq -n \
+            --arg commit "$GITHUB_SHA" --arg ref "$GITHUB_REF_NAME" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg data "$DATA_VERSION" --arg emsdk "$EMSDK_VERSION" \
+            --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --rawfile sums out/SHA256SUMS \
+            '{commit: $commit, ref: $ref, run: $run, created: $created,
+              data_version: $data, emsdk_version: $emsdk,
+              path: ("builds/" + $commit + "/"),
+              files: ($sums | split("\n") | map(select(length > 0) | split("  ") | {name: .[1], sha256: .[0]}))}' \
+            > out/build-info.json
+          cat out/SHA256SUMS out/build-info.json
+          { echo '### Packages'; echo "R2: \`$BUILDS_BUCKET/builds/$GITHUB_SHA/\`"; echo '```'; cat out/SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload checksums and update latest.json
+        run: |
+          for f in SHA256SUMS build-info.json; do
+            aws s3 cp "out/$f" "s3://$BUILDS_BUCKET/builds/$GITHUB_SHA/$f" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+          done
+          aws s3 cp out/build-info.json "s3://$BUILDS_BUCKET/latest.json" --endpoint-url "$R2_ENDPOINT" --only-show-errors
