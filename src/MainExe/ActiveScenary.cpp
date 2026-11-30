@@ -5020,6 +5020,7 @@ extern "C" __declspec( dllexport ) int GetAINation()
 }
 
 extern byte CannonState;
+extern byte NoArtilleryState;
 
 extern "C" __declspec( dllexport ) bool TryUnit( GAMEOBJ* UnitType, int Max, byte CostPercent, byte Probability )
 {
@@ -5048,6 +5049,10 @@ extern "C" __declspec( dllexport ) bool TryUnit( GAMEOBJ* UnitType, int Max, byt
 			{
 				return false;
 			}
+		}
+		if ( NoArtilleryState == 2 && GO->newMons->Usage == SupMortID )
+		{
+			return false;
 		}
 
 		GO->Branch = 0xFF;

@@ -23,6 +23,13 @@ int EncodeOptionsInNumber( int *selected_opt_values )
 		cannons_opts = 1;//'No Cannons...'
 	}
 
+	bool no_mortars = false;
+	if (4 == cannons_opts)
+	{//Same flag as 'No Artillery', but together with 'Default' cannons
+		no_mortars = true;
+		cannons_opts = 0;//'Default'
+	}
+
 	result += start_opts;
 	result += 10 * ( 3 * balloon_opts + cannons_opts );
 	result += 100 * peace_opts;
@@ -30,7 +37,7 @@ int EncodeOptionsInNumber( int *selected_opt_values )
 	result += 10000 * ( 4 * dip_opts + capture_opts );
 	result += 100000 * save_opts;
 	result += 1000000 * shipyard_opts;
-	if (no_artillery)
+	if (no_artillery || no_mortars)
 	{
 		result += 4000000;
 	}
@@ -63,6 +70,11 @@ int DecodeOptionsFromNumber( const int number, int *result )
 	int save_opts = digits[5];
 	int no_artillery_opt = digits[6] / 4;
 	int shipyard_opts = digits[6] % 4;
+
+	if (no_artillery_opt && 0 == cannons_opts)
+	{//'No Mortars'
+		no_artillery_opt = 2;
+	}
 
 	result[0] = balloon_opts;
 	result[1] = cannons_opts;
