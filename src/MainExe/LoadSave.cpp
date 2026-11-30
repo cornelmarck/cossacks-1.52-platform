@@ -496,6 +496,7 @@ void UnLoading()
 	BreefUInfo = 0;
 	BalloonState = 0;
 	CannonState = 0;
+	NoArtilleryState = 0;
 	XVIIIState = 0;
 	CaptState = 0;
 	SaveState = 2;

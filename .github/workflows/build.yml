@@ -176,6 +176,10 @@ jobs:
           python ci/unpack_game_data.py game-data-parts Prod/game
           rm -rf game-data-parts
 
+      - name: Add this repository's extra game files
+        # e.g. text for options added here (data-extra/<lang>/TEXT/EXTRA.TXT)
+        run: python ci/apply_data_extra.py Prod/game/data
+
       - name: Assemble game payload
         run: |
           if [ "$RUNNER_OS" = macOS ]; then

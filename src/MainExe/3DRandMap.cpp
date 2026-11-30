@@ -3393,7 +3393,7 @@ extern int PeaceTimeStage;
 
 byte BalloonState = 0;
 byte CannonState = 0;
-byte NoArtilleryState = 0;
+byte NoArtilleryState = 0;//1 = 'No Artillery at all', 2 = 'No Mortars'
 byte XVIIIState = 0;
 byte CaptState = 0;
 byte SaveState = 2;

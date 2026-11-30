@@ -1774,7 +1774,12 @@ void ShowAbility()
 				}
 			}
 			//'No Artillery at all' option + artillery depot selected
-			if (depot_selected && NoArtilleryState)
+			if (depot_selected && 1 == NoArtilleryState)
+			{
+				break;
+			}
+			//'No Mortars' option
+			if (2 == NoArtilleryState && SupMortID == general_object->newMons->Usage)
 			{
 				break;
 			}
@@ -1818,7 +1823,7 @@ void ShowAbility()
 				break;
 			}
 			//'No Artillery at all' option + artillery depot selected
-			if (depot_selected && NoArtilleryState)
+			if (depot_selected && 1 == NoArtilleryState)
 			{
 				break;
 			}
