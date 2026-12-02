@@ -10155,22 +10155,25 @@ int ProcessComplexQuestion(int Nx, char* Bmp1, byte or1, char* Text1, char* Bmp2
 	for (int j = 0; j < LL; j++)if (Quest[j] == '|')NTB++;
 	x0 = Lx / 2 / NTB;
 	int DX = Lx / NTB;
-	char cc[128];
+	// Answer options can be long sentences (Horizon1 "Persona non grata": 175 chars) — the original
+	// cc[128] overflowed the stack, clobbering pos/Quest at -O0 and hanging the game. Bounded copy.
+	char cc[1024];
 	int pos;
 	for (int q = 0; q < NTB; q++)
 	{
 		pos = 0;
+		cc[0] = 0;
 		char c;
 		do
 		{
 			c = Quest[0];
-			if (c != '|')
+			if (c != '|' && c != 0 && pos < (int)sizeof(cc) - 1)
 			{
 				cc[pos] = c;
 				pos++;
 				cc[pos] = 0;
 			};
-			Quest++;
+			if (c != 0) Quest++;
 		} while (c != 0 && c != '|');
 		TextButton* TB = GMM.addTextButton(nullptr, x0 + q * DX, Ny * 64 - 33, GetTextByID(cc), &fntrb, &fntb, &fntb, 1);
 		TB->OnUserClick = &MMItemChoose;
@@ -10291,23 +10294,27 @@ int ProcessMultilineQuestion(int Nx, char* Bmp1, byte or1, char* Text1, char* Qu
 	int dst = 40;
 	//int Ny1=Ny+((NTB*dst)>>6);
 	int qy0 = y0 + 32;//Ny1*64-dst*NTB+10;
-	char cc[128];
+	// Answer options can be long sentences (Horizon1 "Persona non grata": 175 chars) — the original
+	// cc[128] overflowed the stack, clobbering pos/Quest at -O0 and hanging the game. Bounded copy.
+	char cc[1024];
 	int pos;
 	TextViewer* TVQ[16];
+	if (NTB > 16) NTB = 16;
 	for (int q = 0; q < NTB; q++)
 	{
 		pos = 0;
+		cc[0] = 0;
 		char c;
 		do
 		{
 			c = Quest[0];
-			if (c != '|')
+			if (c != '|' && c != 0 && pos < (int)sizeof(cc) - 1)
 			{
 				cc[pos] = c;
 				pos++;
 				cc[pos] = 0;
 			};
-			Quest++;
+			if (c != 0) Quest++;
 		} while (c != 0 && c != '|');
 		char fc[100];
 		sprintf(fc, "tmpf%d.txt", q);
